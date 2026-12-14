@@ -1,0 +1,68 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: unzip -q TunnelVPN-project.zip
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Build Xray core AAR
+        working-directory: vpn-app
+        run: |
+          git clone https://github.com/2dust/AndroidLibXrayLite core
+          cd core
+          git checkout d0c6c4ae1b09
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          gomobile init
+          go mod tidy -v
+          gomobile bind -v -target=android/arm64,android/arm -androidapi 24 -trimpath \
+            -ldflags='-s -w -buildid= -checklinkname=0' ./
+          mkdir -p ../app/libs
+          cp libv2ray.aar ../app/libs/
+
+      - name: Build hev-socks5-tunnel
+        working-directory: vpn-app
+        run: |
+          mkdir -p hev
+          git clone --recursive https://github.com/heiher/hev-socks5-tunnel hev/jni
+          cd hev/jni
+          "$ANDROID_NDK_HOME/ndk-build" APP_ABI="arm64-v8a armeabi-v7a" -j"$(nproc)"
+          cd ../..
+          for abi in arm64-v8a armeabi-v7a; do
+            mkdir -p "app/src/main/jniLibs/$abi"
+            cp "hev/libs/$abi/libhev-socks5-tunnel.so" "app/src/main/jniLibs/$abi/"
+          done
+          python3 tools/gen_tproxy.py hev/jni/src/hev-jni.c app/src/main/java/hev/htproxy/TProxyService.kt
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+          build-root-directory: vpn-app
+
+      - name: Assemble debug APK
+        working-directory: vpn-app
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TunnelVPN-debug-apk
+          path: vpn-app/app/build/outputs/apk/debug/*.apk
