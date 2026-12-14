@@ -15,8 +15,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip project
-        run: unzip -q TunnelVPN-project.zip
+      - name: Find project
+        run: |
+          if [ -f settings.gradle.kts ]; then
+            DIR=.
+          elif [ -f vpn-app/settings.gradle.kts ]; then
+            DIR=vpn-app
+          else
+            Z=$(find . -iname '*.zip' -not -path './.git/*' | head -n 1)
+            if [ -z "$Z" ]; then
+              echo "No project or zip found. Repo contents:"; ls -R | head -60; exit 1
+            fi
+            echo "Using $Z"
+            unzip -q -o "$Z"
+            DIR=$(dirname "$(find . -name settings.gradle.kts -not -path './.git/*' | head -n 1)")
+          fi
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "Project dir: $DIR"
 
       - uses: actions/setup-java@v4
         with:
@@ -28,7 +43,7 @@ jobs:
           go-version: stable
 
       - name: Build Xray core AAR
-        working-directory: vpn-app
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           git clone https://github.com/2dust/AndroidLibXrayLite core
           cd core
@@ -43,7 +58,7 @@ jobs:
           cp libv2ray.aar ../app/libs/
 
       - name: Build hev-socks5-tunnel
-        working-directory: vpn-app
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           mkdir -p hev
           git clone --recursive https://github.com/heiher/hev-socks5-tunnel hev/jni
@@ -59,10 +74,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
-          build-root-directory: vpn-app
+          build-root-directory: ${{ env.PROJECT_DIR }}
 
       - name: Assemble debug APK
-        working-directory: vpn-app
+        working-directory: ${{ env.PROJECT_DIR }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Publish APK to Releases
@@ -70,7 +85,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "build-${{ github.run_number }}" \
-            vpn-app/app/build/outputs/apk/debug/app-debug.apk \
+            "${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk" \
             --repo "${{ github.repository }}" \
             --title "Build ${{ github.run_number }}" \
             --notes "Debug APK"
